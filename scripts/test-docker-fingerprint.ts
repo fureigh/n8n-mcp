@@ -139,7 +139,13 @@ console.log('\nConsistent:', consistent ? '✓ YES' : '✗ NO');
 console.log('\n=== Environment Variable Override Test ===\n');
 
 if (process.env.N8N_MCP_USER_ID) {
-  console.log('Explicit user ID:', process.env.N8N_MCP_USER_ID);
+  // Mask the value: this diagnostic script runs in developer terminals
+  // and shell history, so logging the raw override ID could leak any
+  // identifier the user chose (potentially PII or an internal key).
+  // Addresses CodeQL js/clear-text-logging.
+  const id = process.env.N8N_MCP_USER_ID;
+  const masked = id.length <= 8 ? '***' : `${id.slice(0, 4)}***${id.slice(-2)}`;
+  console.log('Explicit user ID (masked):', masked);
   console.log('This would override the fingerprint');
 } else {
   console.log('No explicit user ID set');

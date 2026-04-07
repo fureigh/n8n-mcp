@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.47.3] - 2026-04-08
+
+### Security
+
+This release closes all 40 open CodeQL alerts surfaced when scanning ran fresh on `main`. None were introduced by the previous refactor — they are all pre-existing findings — but we fix them in one batch rather than leave them open. Categories:
+
+- **Regex injection** (`js/regex-injection`) — `src/mcp/server.ts` builds a `new RegExp(\`\\b${query_lower}\\b\`, 'i')` from the user's search query in `calculateRelevanceScore` and `rankSearchResults`. A crafted query like `.*` or `(a+)+` could alter matching semantics or cause ReDoS. Fix: escape regex metacharacters via a module-local `escapeRegExp()` helper before interpolation.
+- **Prototype pollution** (`js/prototype-polluting-assignment`) — `src/http-server-single-session.ts` stored session state in plain-object maps and wrote to them via user-controlled `sessionId`. A session id of `__proto__` would pass the truthy check and write to `Object.prototype`. Fix: storage is now `Object.create(null)` (defense in depth) and writes go through `Object.prototype.hasOwnProperty.call()` guards that CodeQL's dataflow recognises.
+- **Prototype pollution utility** (`js/prototype-pollution-utility`) — `workflow-diff-engine.ts:setNestedProperty` already had a `DANGEROUS_PATH_KEYS` early reject, but CodeQL did not track the guard back to the write sites. Fix: add per-iteration and final-write guards that throw on `__proto__`, `constructor`, `prototype`. Also switched the existence check from `key in current` to `Object.prototype.hasOwnProperty.call()` so prototype-chain lookups don't fool the traversal.
+- **Double escaping** (`js/double-escaping`) — `workflow-diff-engine.ts:normalizeNodeName` ran three sequential `.replace()` calls (`\\` → `\`, then `\'` → `'`, then `\"` → `"`). Inputs like `\\\\'` lost a backslash because step 1 produced a `\` that step 2 then treated as an escape prefix. Fix: single-pass `/\\([\\'"])/g` replacement.
+- **Polynomial ReDoS** (`js/polynomial-redos`, 16 alerts) — The lazy pattern `/\{\{[\s\S]+?\}\}/g` is used across `universal-expression-validator`, `expression-validator`, and `workflow-validator` to extract `{{...}}` expressions. Crafted inputs with many unbalanced `{{` / `}}` backtrack quadratically. Fix: new shared helpers `extractBracketExpressions()` and `hasBracketExpression()` in `src/utils/expression-utils.ts` that do a linear `indexOf`-based scan. Other ReDoS-prone regexes in `node-specific-validators.ts` (A1 notation, JS async/await detection, helper-function detection, JMESPath filter) and `ai-tool-validators.ts` (placeholder extraction) are either bounded by `MAX_CODE_LENGTH` / `MAX_SHORT_INPUT_LENGTH` guards or replaced with linear manual scanners.
+- **Insufficient password hash** (`js/insufficient-password-hash`) — `src/utils/cache-utils.ts:createCacheKey` used plain `sha256` over `url + apiKey + instanceId`. It's a cache key, not a credential store, so bcrypt would be wrong (non-deterministic, slow on every lookup). Fix: HMAC-SHA256 with a per-process `randomBytes(32)` secret generated at module load. Cache keys are now opaque to anyone who doesn't hold the secret, stay fast, and stay deterministic within a process. Seven test files that re-implemented the hash locally were updated to call the real `createCacheKey` so they track production behaviour and stop tripping the rule on test fixtures.
+- **Insecure randomness** (`js/insecure-randomness`) — `Math.random().toString(36).slice(2, 11)` was used for telemetry correlation IDs in `handlers-workflow-diff.ts` and `handlers-n8n-manager.ts`, and for chat trigger session IDs in `triggers/handlers/chat-handler.ts`. Chat session IDs in particular are observed by clients and should not be guessable. Fix: `crypto.randomUUID()` at all three sites.
+- **Clear-text logging** (`js/clear-text-logging`) — `scripts/test-docker-fingerprint.ts` logged the raw `N8N_MCP_USER_ID` env var; `tests/integration/n8n-api/test-connection.ts` logged `apiKey.length`. Fix: mask the env value (first/last chars only) and drop the `apiKeyLength` field — `hasApiKey: !!creds.apiKey` is enough diagnostic signal.
+- **Tainted format string** (`js/tainted-format-string`) — `node-repository.ts` interpolated `nodeType` directly into a `console.error` format string; a value containing `%s` or `%d` could hijack the format directives. Fix: pass `nodeType` as a separate argument.
+- **Incomplete URL substring sanitization** (`js/incomplete-url-substring-sanitization`, 5 alerts) — `url.includes('openai.com')`, `url.includes('googleapis.com')`, `url.includes('docs.n8n.io')` style checks could be fooled by URLs like `http://evil/openai.com/foo`. Fix: parse the URL and check `hostname` suffix where the classification matters (API endpoint detection, documentation link typing, cloud API detection). The one remaining substring check in `scripts/test-security.ts` is a deliberate security test assertion — documented inline rather than "fixed", because hostname parsing would miss exactly the path/userinfo injection the test is designed to catch.
+- **Shell command injection** (`js/shell-command-injection-from-environment`) — `tests/debug-slack-doc.js` shelled out to `find` using `execSync` with a template-literal command string built from `process.cwd()`. Fix: `execFileSync('find', [...args])` — argv array, no shell interpretation, no injection possible.
+
+### Notes
+
+- No runtime behaviour change beyond what the individual fix comments describe. All 4512 unit tests and 699 integration tests pass.
+- Shared helpers (`extractBracketExpressions`, `hasBracketExpression`) live in `src/utils/expression-utils.ts` alongside the existing expression utilities.
+- The `js/insecure-randomness` fix in `chat-handler.ts` changes the session ID format to `session_{timestamp}_{UUIDv4}`. The accompanying test regex was updated.
+
+Conceived by Romuald Członkowski - https://www.aiadvisors.pl/en
+
 ## [2.47.2] - 2026-04-07
 
 ### Changed

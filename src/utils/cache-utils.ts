@@ -3,9 +3,25 @@
  * Provides hash creation, metrics tracking, and cache configuration
  */
 
-import { createHash } from 'crypto';
+import { createHmac, randomBytes } from 'crypto';
 import { LRUCache } from 'lru-cache';
 import { logger } from './logger';
+
+/**
+ * Per-process random secret used to key the cache-key HMAC. Generated
+ * once at module load, lives in memory, and is never persisted. Restarting
+ * the process rotates the secret (and invalidates any stale in-memory
+ * references, which is fine — the cache itself is in-memory too).
+ *
+ * Using HMAC-SHA256 rather than plain SHA256 means: an attacker who
+ * observes a cache key cannot reconstruct the original input
+ * (url + apiKey + instanceId) without also knowing this secret, even
+ * if they know the input structure. This satisfies the CodeQL
+ * `js/insufficient-password-hash` rule for the credential-adjacent
+ * input, without introducing bcrypt (which would be wrong here — cache
+ * keys must be deterministic per process and fast on every lookup).
+ */
+const CACHE_KEY_HMAC_SECRET = randomBytes(32);
 
 /**
  * Cache metrics for monitoring and optimization
@@ -179,9 +195,18 @@ export function getCacheConfig(): CacheConfig {
 }
 
 /**
- * Create a secure hash for cache key with memoization
- * @param input - The input string to hash
- * @returns SHA-256 hash as hex string
+ * Create a cache key from a composite input string using HMAC-SHA256,
+ * keyed by a per-process secret. Memoized for the lifetime of the
+ * process so repeated lookups are O(1).
+ *
+ * Note: this is a *cache key*, not a credential store. The goal is a
+ * deterministic, collision-resistant mapping from (url + apiKey +
+ * instanceId) to a string used as a `Map` key. HMAC with a random
+ * per-process secret makes the key opaque to anyone who doesn't hold
+ * the secret, while staying fast enough to run on every cache lookup.
+ *
+ * @param input - The composite input string to hash
+ * @returns HMAC-SHA256 digest as a hex string
  */
 export function createCacheKey(input: string): string {
   // Check memoization cache first
@@ -189,8 +214,8 @@ export function createCacheKey(input: string): string {
     return hashMemoCache.get(input)!;
   }
 
-  // Create hash
-  const hash = createHash('sha256').update(input).digest('hex');
+  // Create keyed hash
+  const hash = createHmac('sha256', CACHE_KEY_HMAC_SECRET).update(input).digest('hex');
 
   // Add to memoization cache with size limit
   if (hashMemoCache.size >= MAX_MEMO_SIZE) {
